@@ -11,6 +11,7 @@ Compatible Python 3.10+ (sans module cgi, retiré en 3.13).
 from __future__ import annotations
 
 import json
+import os
 import re
 import secrets
 import uuid
@@ -20,7 +21,7 @@ from urllib.parse import urlparse
 
 # ---------- Config ----------
 HOST = "0.0.0.0"
-PORT = 8080
+PORT = int(os.environ.get("PORT", 8080))
 BASE_DIR = Path(__file__).resolve().parent
 UPLOAD_DIR = BASE_DIR / "assets" / "images" / "uploads"
 DATA_DIR = BASE_DIR / "data"

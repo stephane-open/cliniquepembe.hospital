@@ -1,79 +1,74 @@
-# Clinique Sainte Guérison Mpembe — Site + Backend
+# Clinique Sainte Guérison Mpembe
 
-## Démarrage
+Fonctionne sur **GitHub Pages** (mode local) et sur **Render** (mode API avec uploads réels).
 
-```bash
-cd clinique-sainte-guerison
-python3 server.py
-```
+## Option A — GitHub Pages (simple, sans uploads partagés)
 
-Puis ouvrez **http://localhost:8080**
+1. Créez un dépôt GitHub et poussez tous les fichiers
+2. Settings → Pages → Source : `main` / root
+3. Admin fonctionne en localStorage (données sur votre navigateur seulement)
 
-## Identifiants Admin
+## Option B — Render + GitHub (recommandé pour l’admin partagé)
 
-- **Identifiant :** `stephaneopen`
-- **Mot de passe :** `012345678`
+### 1. Préparer GitHub
 
-Bouton **Admin** dans la navigation → login → ajouter / supprimer membres et médias.
+1. Créez un compte sur [github.com](https://github.com) si besoin
+2. **New repository** → nom : `clinique-sainte-guerison` (Public)
+3. Uploadez **tout** le contenu du projet (index.html, server.py, assets/, data/, requirements.txt, render.yaml…)
+4. Commit / push
 
-## Où sont sauvegardés les fichiers ?
+### 2. Créer le service sur Render
 
-| Type | Emplacement |
-|------|-------------|
-| Photos / vidéos uploadées | `assets/images/uploads/` |
-| Liste de l’équipe | `data/team.json` |
-| Galerie | `data/gallery.json` |
+1. Allez sur [render.com](https://render.com) → Sign up **with GitHub**
+2. Autorisez Render à accéder à vos dépôts
+3. **Dashboard → New + → Web Service**
+4. Connectez le dépôt `clinique-sainte-guerison`
+5. Réglages :
+   - **Name** : `clinique-sainte-guerison` (ou autre)
+   - **Region** : Oregon (ou le plus proche)
+   - **Runtime** : Python 3
+   - **Build Command** : *(laissez vide)*
+   - **Start Command** : `python server.py`
+   - **Instance type** : Free
+6. Cliquez **Create Web Service**
+7. Attendez le déploiement (2–5 min). L’URL sera du type :  
+   `https://clinique-sainte-guerison.onrender.com`
 
-Les fichiers sont **vraiment écrits sur le disque** (plus de base64 dans le navigateur).
+### 3. Tester
 
-## Structure
+1. Ouvrez l’URL Render
+2. Cliquez **Admin** → `stephaneopen` / `012345678`
+3. Ajoutez un membre ou une photo → elle est enregistrée sur le serveur
 
-```
-clinique-sainte-guerison/
-├── server.py          ← backend Python (stdlib uniquement)
-├── index.html
-├── data/
-│   ├── team.json
-│   └── gallery.json
-└── assets/
-    ├── css/style.css
-    ├── js/main.js
-    └── images/
-        ├── uploads/   ← fichiers ajoutés via Admin
-        └── ...        ← logo, photos d’équipe fixes
-```
+### Important — plan gratuit Render
 
-## API
+- Le disque est **éphémère** : les fichiers uploadés peuvent disparaître si le service redémarre (après inactivité ~15 min sur le plan free, ou après un redeploy).
+- Les métadonnées (`data/team.json`, `data/gallery.json`) aussi.
+- Pour un usage sérieux, passez au plan payant avec **Persistent Disk**, ou utilisez un stockage externe (Cloudinary, Supabase).
 
-| Méthode | Route | Auth | Description |
-|---------|-------|------|-------------|
-| GET | `/api/team` | non | Liste équipe |
-| POST | `/api/team` | token | Ajouter membre (+ photo) |
-| DELETE | `/api/team/:id` | token | Supprimer membre |
-| GET | `/api/gallery` | non | Liste galerie |
-| POST | `/api/gallery` | token | Ajouter photo/vidéo |
-| DELETE | `/api/gallery/:id` | token | Supprimer élément |
-| POST | `/api/login` | non | `{id, password}` → token |
+### Mise à jour du site
+
+Chaque `git push` sur la branche connectée redéploie automatiquement sur Render.
+
+## Admin
+
+- Identifiant : `stephaneopen`
+- Mot de passe : `012345678`
 
 ## Formulaire rendez-vous
 
-Dans `assets/js/main.js`, remplacez :
-
+Dans `assets/js/main.js` :
 ```js
 const FORMSPREE_ID = "VOTRE_FORM_ID";
 ```
+Créez l’ID sur [formspree.io](https://formspree.io).
 
-par l’ID de votre formulaire Formspree.
+## Fichiers importants
 
-## WhatsApp
-
-Numéro configuré : **+243 812 300 061**  
-Bouton flottant + lien dans Contact.
-
-## Photos d’équipe (noms conservés)
-
-Placez dans `assets/images/` :
-
-- `tony-elonge.png`, `nathan-lontaga.jpg`, `leo-mario.jpg`, `anita-deshai.jpg`, `jane-flakis.jpg`
-- `hero-clinique.jpeg`, `a-propos-clinique.jpeg`, `soins-et-accompagnement.jpeg`
-- `logo-clinique.svg`
+| Fichier | Rôle |
+|---------|------|
+| `server.py` | Backend Python (uploads + API) |
+| `requirements.txt` | Dépendances (vide = stdlib) |
+| `render.yaml` | Config Render optionnelle |
+| `assets/js/main.js` | Détecte auto API ou localStorage |
+| `index.html` | Page du site |
