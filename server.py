@@ -4,13 +4,15 @@ Backend simple pour Clinique Sainte Guérison Mpembe.
 Compatible Python 3.10+ (sans module cgi, retiré en 3.13).
 - Sert les fichiers statiques
 - API REST pour équipe + galerie
-- Upload de fichiers → assets/images/uploads/
+- Upload de fichiers → Cloudinary (avec repli local si CLOUDINARY_URL absent)
 - Métadonnées JSON dans data/
 """
 
 from __future__ import annotations
 
+import io
 import json
+import os
 import re
 import secrets
 import uuid
@@ -18,9 +20,12 @@ from http.server import HTTPServer, SimpleHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import urlparse
 
+import cloudinary
+import cloudinary.uploader
+
 # ---------- Config ----------
 HOST = "0.0.0.0"
-PORT = 8080
+PORT = int(os.environ.get("PORT", 8080))
 BASE_DIR = Path(__file__).resolve().parent
 UPLOAD_DIR = BASE_DIR / "assets" / "images" / "uploads"
 DATA_DIR = BASE_DIR / "data"
@@ -30,6 +35,10 @@ GALLERY_FILE = DATA_DIR / "gallery.json"
 ADMIN_ID = "stephaneopen"
 ADMIN_PASS = "012345678"
 ADMIN_TOKEN = secrets.token_hex(16)
+
+CLOUDINARY_CONFIGURED = bool(os.environ.get("CLOUDINARY_URL"))
+if CLOUDINARY_CONFIGURED:
+    cloudinary.config(secure=True)
 
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -260,16 +269,34 @@ class Handler(SimpleHTTPRequestHandler):
         form = parse_multipart(body, content_type)
         return form, None
 
-    def _save_upload(self, field) -> str | None:
+    def _save_upload(self, field, resource_type: str = "auto") -> str | None:
         if not field or "data" not in field:
             return None
         filename = field.get("filename") or "file.bin"
         if not filename:
             return None
+        raw_bytes = field["data"]
+        if not raw_bytes:
+            return None
+
         dest_name = unique_filename(filename)
+        public_id = Path(dest_name).stem
+
+        if CLOUDINARY_CONFIGURED:
+            result = cloudinary.uploader.upload(
+                io.BytesIO(raw_bytes),
+                folder="cliniquepembe/uploads",
+                public_id=public_id,
+                resource_type=resource_type,
+                overwrite=True,
+            )
+            secure_url = result.get("secure_url")
+            if secure_url:
+                return secure_url
+
         dest = UPLOAD_DIR / dest_name
         with open(dest, "wb") as f:
-            f.write(field["data"])
+            f.write(raw_bytes)
         return f"assets/images/uploads/{dest_name}"
 
     def _handle_add_team(self):
@@ -286,7 +313,7 @@ class Handler(SimpleHTTPRequestHandler):
 
         photo_path = "assets/images/placeholder-medical.svg"
         if "photo" in form and form["photo"].get("filename"):
-            saved = self._save_upload(form["photo"])
+            saved = self._save_upload(form["photo"], resource_type="image")
             if saved:
                 photo_path = saved
 
@@ -318,7 +345,8 @@ class Handler(SimpleHTTPRequestHandler):
         if "media" not in form or not form["media"].get("filename"):
             return self._error("Fichier média obligatoire")
 
-        saved = self._save_upload(form["media"])
+        res_type = "video" if media_type == "video" else "image"
+        saved = self._save_upload(form["media"], resource_type=res_type)
         if not saved:
             return self._error("Échec de l'enregistrement du fichier")
 
@@ -359,7 +387,17 @@ class Handler(SimpleHTTPRequestHandler):
         return self._json({"ok": True})
 
     def _try_delete_file(self, rel_path: str | None):
-        if not rel_path or "uploads/" not in rel_path:
+        if not rel_path:
+            return
+        if "res.cloudinary.com" in rel_path:
+            try:
+                m = re.search(r"/upload/(?:v\d+/)?(.+?)(?:\.[a-zA-Z0-9]+)?$", rel_path)
+                if m:
+                    cloudinary.uploader.destroy(m.group(1))
+            except Exception:
+                pass
+            return
+        if "uploads/" not in rel_path:
             return
         try:
             p = BASE_DIR / rel_path
@@ -377,7 +415,7 @@ def main():
     print("  Clinique Sainte Guérison Mpembe — Backend")
     print(f"  http://localhost:{PORT}")
     print(f"  Admin ID : {ADMIN_ID}")
-    print("  Fichiers uploadés → assets/images/uploads/")
+    print(f"  Cloudinary : {'ACTIF' if CLOUDINARY_CONFIGURED else 'LOCAL ONLY'}")
     print("=" * 50)
 
     server = HTTPServer((HOST, PORT), Handler)
@@ -386,6 +424,10 @@ def main():
     except KeyboardInterrupt:
         print("\nArrêt du serveur.")
         server.server_close()
+
+
+if __name__ == "__main__":
+    main()
 
 
 if __name__ == "__main__":
