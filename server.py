@@ -2,9 +2,10 @@
 """
 Backend simple pour Clinique Sainte Guérison Mpembe.
 Compatible Python 3.10+ (sans module cgi, retiré en 3.13).
+
 - Sert les fichiers statiques
 - API REST pour équipe + galerie
-- Upload de fichiers → Cloudinary (avec repli local si CLOUDINARY_URL absent)
+- Upload de fichiers → Cloudinary (repli local si CLOUDINARY_URL absent)
 - Métadonnées JSON dans data/
 """
 
@@ -26,15 +27,18 @@ import cloudinary.uploader
 # ---------- Config ----------
 HOST = "0.0.0.0"
 PORT = int(os.environ.get("PORT", 8080))
+
 BASE_DIR = Path(__file__).resolve().parent
 UPLOAD_DIR = BASE_DIR / "assets" / "images" / "uploads"
 DATA_DIR = BASE_DIR / "data"
 TEAM_FILE = DATA_DIR / "team.json"
 GALLERY_FILE = DATA_DIR / "gallery.json"
 
-ADMIN_ID = "stephaneopen"
-ADMIN_PASS = "012345678"
-ADMIN_TOKEN = secrets.token_hex(16)
+ADMIN_ID = os.environ.get("ADMIN_ID", "stephaneopen")
+ADMIN_PASS = os.environ.get("ADMIN_PASS", "012345678")
+# If ADMIN_TOKEN is set as an env var on Render, it survives restarts.
+# Otherwise a random token is generated at boot (logins must be redone after each deploy).
+ADMIN_TOKEN = os.environ.get("ADMIN_TOKEN") or secrets.token_hex(16)
 
 CLOUDINARY_CONFIGURED = bool(os.environ.get("CLOUDINARY_URL"))
 if CLOUDINARY_CONFIGURED:
@@ -82,6 +86,7 @@ DEFAULT_TEAM = [
 ]
 
 
+# ---------- Helpers JSON ----------
 def load_json(path: Path, default):
     if not path.exists():
         save_json(path, default)
@@ -112,10 +117,11 @@ def unique_filename(original: str) -> str:
     return f"{stem}_{uuid.uuid4().hex[:10]}{ext}"
 
 
+# ---------- multipart/form-data parser (sans cgi) ----------
 def parse_multipart(body: bytes, content_type: str) -> dict:
     """
-    Parse multipart/form-data sans le module cgi.
-    Retourne un dict: { field_name: {"value": str} | {"filename": str, "data": bytes} }
+    Retourne un dict:
+      { field_name: {"value": str} | {"filename": str, "data": bytes} }
     """
     result = {}
     m = re.search(r"boundary=([^;]+)", content_type, re.I)
@@ -165,12 +171,13 @@ def parse_multipart(body: bytes, content_type: str) -> dict:
     return result
 
 
+# ---------- HTTP handler ----------
 class Handler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(BASE_DIR), **kwargs)
 
     def log_message(self, fmt, *args):
-        print(f"[{self.log_date_time_string()}] {fmt % args}")
+        print(f"[{self.log_date_time_string()}] {fmt % args}", flush=True)
 
     def _set_headers(self, status=200, content_type="application/json; charset=utf-8"):
         self.send_response(status)
@@ -210,6 +217,13 @@ class Handler(SimpleHTTPRequestHandler):
         if path == "/api/auth/check":
             return self._json({"ok": self._check_admin()})
 
+        if path == "/api/health":
+            return self._json({
+                "ok": True,
+                "cloudinary": CLOUDINARY_CONFIGURED,
+                "port": PORT,
+            })
+
         return super().do_GET()
 
     def do_POST(self):
@@ -248,6 +262,7 @@ class Handler(SimpleHTTPRequestHandler):
 
         return self._error("Route inconnue", 404)
 
+    # ---------- login ----------
     def _handle_login(self):
         length = int(self.headers.get("Content-Length", 0))
         body = self.rfile.read(length)
@@ -260,6 +275,7 @@ class Handler(SimpleHTTPRequestHandler):
             return self._json({"ok": True, "token": ADMIN_TOKEN})
         return self._error("Identifiant ou mot de passe incorrect", 401)
 
+    # ---------- multipart read ----------
     def _read_multipart(self):
         content_type = self.headers.get("Content-Type", "")
         if "multipart/form-data" not in content_type:
@@ -269,6 +285,7 @@ class Handler(SimpleHTTPRequestHandler):
         form = parse_multipart(body, content_type)
         return form, None
 
+    # ---------- upload (Cloudinary + fallback local) ----------
     def _save_upload(self, field, resource_type: str = "auto") -> str | None:
         if not field or "data" not in field:
             return None
@@ -283,22 +300,29 @@ class Handler(SimpleHTTPRequestHandler):
         public_id = Path(dest_name).stem
 
         if CLOUDINARY_CONFIGURED:
-            result = cloudinary.uploader.upload(
-                io.BytesIO(raw_bytes),
-                folder="cliniquepembe/uploads",
-                public_id=public_id,
-                resource_type=resource_type,
-                overwrite=True,
-            )
-            secure_url = result.get("secure_url")
-            if secure_url:
-                return secure_url
+            try:
+                result = cloudinary.uploader.upload(
+                    io.BytesIO(raw_bytes),
+                    folder="cliniquepembe/uploads",
+                    public_id=public_id,
+                    resource_type=resource_type,
+                    overwrite=True,
+                )
+                secure_url = result.get("secure_url")
+                if secure_url:
+                    print(f"  ↳ Cloudinary OK: {secure_url}", flush=True)
+                    return secure_url
+                print(f"  ↳ Cloudinary: réponse sans secure_url: {result}", flush=True)
+            except Exception as exc:
+                print(f"  ↳ Cloudinary ERREUR: {exc}", flush=True)
 
+        # Fallback local (ne persiste pas sur Render, mais évite un échec total)
         dest = UPLOAD_DIR / dest_name
         with open(dest, "wb") as f:
             f.write(raw_bytes)
         return f"assets/images/uploads/{dest_name}"
 
+    # ---------- team ----------
     def _handle_add_team(self):
         form, err = self._read_multipart()
         if err:
@@ -330,6 +354,19 @@ class Handler(SimpleHTTPRequestHandler):
         save_json(TEAM_FILE, team)
         return self._json({"ok": True, "data": member})
 
+    def _handle_delete_team(self, item_id: str):
+        team = load_json(TEAM_FILE, DEFAULT_TEAM)
+        new_team = [m for m in team if m.get("id") != item_id]
+        if len(new_team) == len(team):
+            return self._error("Membre introuvable", 404)
+        for m in team:
+            if m.get("id") == item_id:
+                self._try_delete_file(m.get("photo"))
+                break
+        save_json(TEAM_FILE, new_team)
+        return self._json({"ok": True})
+
+    # ---------- gallery ----------
     def _handle_add_gallery(self):
         form, err = self._read_multipart()
         if err:
@@ -362,18 +399,6 @@ class Handler(SimpleHTTPRequestHandler):
         save_json(GALLERY_FILE, gallery)
         return self._json({"ok": True, "data": item})
 
-    def _handle_delete_team(self, item_id: str):
-        team = load_json(TEAM_FILE, DEFAULT_TEAM)
-        new_team = [m for m in team if m.get("id") != item_id]
-        if len(new_team) == len(team):
-            return self._error("Membre introuvable", 404)
-        for m in team:
-            if m.get("id") == item_id:
-                self._try_delete_file(m.get("photo"))
-                break
-        save_json(TEAM_FILE, new_team)
-        return self._json({"ok": True})
-
     def _handle_delete_gallery(self, item_id: str):
         gallery = load_json(GALLERY_FILE, [])
         new_gal = [g for g in gallery if g.get("id") != item_id]
@@ -386,17 +411,32 @@ class Handler(SimpleHTTPRequestHandler):
         save_json(GALLERY_FILE, new_gal)
         return self._json({"ok": True})
 
+    # ---------- delete file (Cloudinary or local) ----------
     def _try_delete_file(self, rel_path: str | None):
         if not rel_path:
             return
+
+        # Cloudinary asset
         if "res.cloudinary.com" in rel_path:
+            if not CLOUDINARY_CONFIGURED:
+                return
             try:
+                rtype = "image"
+                if "/video/upload/" in rel_path:
+                    rtype = "video"
+                elif "/raw/upload/" in rel_path:
+                    rtype = "raw"
+
                 m = re.search(r"/upload/(?:v\d+/)?(.+?)(?:\.[a-zA-Z0-9]+)?$", rel_path)
                 if m:
-                    cloudinary.uploader.destroy(m.group(1))
-            except Exception:
-                pass
+                    public_id = m.group(1)
+                    cloudinary.uploader.destroy(public_id, resource_type=rtype)
+                    print(f"  ↳ Cloudinary destroy: {public_id} ({rtype})", flush=True)
+            except Exception as exc:
+                print(f"  ↳ Cloudinary destroy ERREUR: {exc}", flush=True)
             return
+
+        # Local file
         if "uploads/" not in rel_path:
             return
         try:
@@ -407,27 +447,25 @@ class Handler(SimpleHTTPRequestHandler):
             pass
 
 
+# ---------- entrypoint ----------
 def main():
     load_json(TEAM_FILE, DEFAULT_TEAM)
     load_json(GALLERY_FILE, [])
 
-    print("=" * 50)
-    print("  Clinique Sainte Guérison Mpembe — Backend")
-    print(f"  http://localhost:{PORT}")
-    print(f"  Admin ID : {ADMIN_ID}")
-    print(f"  Cloudinary : {'ACTIF' if CLOUDINARY_CONFIGURED else 'LOCAL ONLY'}")
-    print("=" * 50)
+    print("=" * 60, flush=True)
+    print("  Clinique Sainte Guérison Mpembe — Backend", flush=True)
+    print(f"  http://localhost:{PORT}", flush=True)
+    print(f"  Admin ID     : {ADMIN_ID}", flush=True)
+    print(f"  Cloudinary   : {'ACTIF' if CLOUDINARY_CONFIGURED else 'LOCAL ONLY (CLOUDINARY_URL manquant)'}", flush=True)
+    print(f"  Upload dir   : {UPLOAD_DIR.relative_to(BASE_DIR)}", flush=True)
+    print("=" * 60, flush=True)
 
     server = HTTPServer((HOST, PORT), Handler)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
-        print("\nArrêt du serveur.")
+        print("\nArrêt du serveur.", flush=True)
         server.server_close()
-
-
-if __name__ == "__main__":
-    main()
 
 
 if __name__ == "__main__":
